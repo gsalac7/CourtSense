@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+# Real footage and model weights never go in the repo
+*.mp4
+*.mov
+*.m4v
+*.onnx
+*.pt
+*.pth
+public/models/
