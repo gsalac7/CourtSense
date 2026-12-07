@@ -5,7 +5,9 @@ coverage/
 *.mp4
 *.mov
 *.m4v
-*.onnx
 *.pt
 *.pth
-public/models/
+tools/weights/
+tools/wasb/
+tools/.venv/
+__pycache__/

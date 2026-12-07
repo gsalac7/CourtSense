@@ -73,3 +73,5 @@ kbd { background: white; border: 1px solid var(--line); border-radius: 5px; padd
 .error { color: #a33; white-space: pre-wrap; }
 .labeler-status { font-weight: 600; }
 .labeler-list { font-size: 0.9rem; max-height: 220px; overflow: auto; }
+.ball-canvas { width: 100%; max-width: 512px; border-radius: 10px; margin-top: 10px; display: block; }
+.ball-canvas[hidden] { display: none; }

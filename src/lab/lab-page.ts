@@ -7,6 +7,7 @@ import { scanSession, type MotionMode, type ScanResult } from '../video/session-
 import { segmentRallies, type RallyClip } from '../rally/segmenter';
 import { scoreClips, type ClipScore, type Span } from '../rally/score';
 import { fastCut, type FastCutResult } from '../export/fast-cut';
+import type { BallSpeedResult } from '../ml/ball-speed-test';
 
 interface LabState {
   device: DeviceInfo | null;
@@ -16,6 +17,7 @@ interface LabState {
   labels: Span[];
   score: ClipScore | null;
   exportResult: Omit<FastCutResult, 'blob'> | null;
+  ball: BallSpeedResult | null;
 }
 
 const TEMPLATE = /* html */ `
@@ -88,8 +90,20 @@ const TEMPLATE = /* html */ `
 </section>
 
 <section class="card">
-  <h2>7 · Ball &amp; pose speed (GPU)</h2>
-  <p class="muted">Waiting on the converted ball-tracking model. This test is added once the model download is approved.</p>
+  <h2>7 · Ball tracker speed (GPU)</h2>
+  <p class="muted">Runs the WASB tennis ball model (5 MB, MIT) 20 times. If a video is picked, it also looks for the ball
+    in 3 frames starting where the step 5 player is paused — pause on a rally first.</p>
+  <div class="row">
+    <label>Run on
+      <select id="ball-provider">
+        <option value="webgpu">GPU (WebGPU)</option>
+        <option value="wasm">CPU (fallback)</option>
+      </select>
+    </label>
+    <button id="ball-run">Run ball tracker</button>
+  </div>
+  <canvas id="ball-canvas" class="ball-canvas" width="512" height="288" hidden></canvas>
+  <dl id="ball-facts" class="facts"></dl>
 </section>
 
 <section class="card">
@@ -103,7 +117,7 @@ export function mountLab(root: HTMLElement): void {
   root.innerHTML = TEMPLATE;
   const $ = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
 
-  const state: LabState = { device: null, file: null, scan: null, clips: [], labels: [], score: null, exportResult: null };
+  const state: LabState = { device: null, file: null, scan: null, clips: [], labels: [], score: null, exportResult: null, ball: null };
   const video = $<HTMLVideoElement>('video');
   const labeler = mountLabeler($('labeler'), video);
   const timeline = $<HTMLCanvasElement>('timeline');
@@ -293,6 +307,61 @@ export function mountLab(root: HTMLElement): void {
     }
   });
 
+  // 7 · Ball tracker speed
+  $('ball-run').addEventListener('click', async () => {
+    clearError();
+    const button = $<HTMLButtonElement>('ball-run');
+    button.disabled = true;
+    $('ball-facts').replaceChildren();
+    try {
+      const { runBallSpeedTest, grabFrames } = await import('../ml/ball-speed-test');
+      const provider = $<HTMLSelectElement>('ball-provider').value as 'webgpu' | 'wasm';
+      const frames = state.file ? await grabFrames(state.file, video.currentTime || 0) : undefined;
+      const r = await runBallSpeedTest(provider, 20, frames);
+      state.ball = r;
+      setFacts($('ball-facts'), {
+        'Ran on': r.provider === 'webgpu' ? 'GPU (WebGPU)' : 'CPU (WebAssembly)',
+        'Model load': `${r.loadMs.toFixed(0)} ms`,
+        'First run (warm-up)': `${r.firstRunMs.toFixed(0)} ms`,
+        'Per run (avg / p95)': `${r.avgMs.toFixed(1)} ms / ${r.p95Ms.toFixed(1)} ms`,
+        'Frames tracked per second': `${r.framesPerSecond.toFixed(0)} (gate: ≥ 25 on Mac, ≥ 5 on iPhone)`,
+        ...(r.gpuVsCpuMaxDiff !== undefined
+          ? {
+              'GPU agrees with CPU': r.gpuVsCpuMaxDiff < 0.01
+                ? `yes (max difference ${r.gpuVsCpuMaxDiff.toExponential(1)})`
+                : `NO — max difference ${r.gpuVsCpuMaxDiff.toFixed(3)}; GPU results are wrong on this browser`,
+            }
+          : {}),
+        'Projected for a 2 h session at 30 fps': `${((7200 * 30) / r.framesPerSecond / 60).toFixed(0)} min (every frame)`,
+        ...(r.peaks
+          ? {
+              'Ball in frames (≥ 50% = found)': r.peaks
+                .map((p, i) => (p ? `#${i + 1} ${p.score >= 0.5 ? 'found' : 'weak'} at (${p.x}, ${p.y}) ${(p.score * 100).toFixed(0)}%` : `#${i + 1} —`))
+                .join(' · '),
+            }
+          : { 'Ball check': 'Pick a video to also test on real frames.' }),
+      });
+      const canvas = $<HTMLCanvasElement>('ball-canvas');
+      if (frames) {
+        canvas.hidden = false;
+        const ctx = canvas.getContext('2d')!;
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(frames[1]!), 512, 288), 0, 0);
+        const p = r.peaks?.[1];
+        if (p && p.score >= 0.5) {
+          ctx.strokeStyle = '#ffd23f';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else canvas.hidden = true;
+    } catch (err) {
+      showError(err);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   // Results
   $('download-results').addEventListener('click', () => {
     const s = state.scan;
@@ -304,6 +373,7 @@ export function mountLab(root: HTMLElement): void {
       labels: state.labels.length,
       score: state.score,
       export: state.exportResult,
+      ballTracker: state.ball,
     };
     download(new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' }), `lab-results-${Date.now()}.json`);
   });
