@@ -8,9 +8,12 @@ import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { WASB_FRAMES, WASB_HEIGHT, WASB_WIDTH, findBallPeak, framesToTensor, type BallPeak } from './ball-model';
 
 export type Provider = 'webgpu' | 'wasm';
+/** fp32 = full precision (5.2 MB); fp16 = half precision (2.6 MB), faster on GPUs that support it. */
+export type Precision = 'fp32' | 'fp16';
 
 export interface BallSpeedResult {
   provider: Provider;
+  precision: Precision;
   loadMs: number;
   firstRunMs: number;
   avgMs: number;
@@ -20,7 +23,7 @@ export interface BallSpeedResult {
   /** Video frames tracked per second (gate: ≥ 25 on Mac). */
   framesPerSecond: number;
   runs: number;
-  /** GPU only: largest heatmap difference vs the CPU backend on the same input (should be < 0.01). */
+  /** GPU only: largest heatmap difference vs the full-precision CPU reference on the same input (should be < 0.02). */
   gpuVsCpuMaxDiff?: number;
   /** Strongest ball candidate in each of the 3 real frames (if frames were given); score < 0.5 means "probably no ball". */
   peaks?: (BallPeak | null)[];
@@ -30,18 +33,21 @@ ort.env.wasm.wasmPaths = { mjs: new URL(ortMjsUrl, location.href), wasm: new URL
 // GitHub Pages can't send the cross-origin-isolation headers threads need; keep the CPU path single-threaded.
 ort.env.wasm.numThreads = 1;
 
-const MODEL_URL = `${import.meta.env.BASE_URL}models/wasb_tennis.onnx`;
+const MODEL_URLS: Record<Precision, string> = {
+  fp32: `${import.meta.env.BASE_URL}models/wasb_tennis.onnx`,
+  fp16: `${import.meta.env.BASE_URL}models/wasb_tennis_fp16.onnx`,
+};
 
-function createSession(provider: Provider) {
+function createSession(provider: Provider, precision: Precision) {
   // WebGPU's default NHWC layout gives wrong heatmaps for this model (checked against PyTorch and the
   // CPU backend on 2026-12-06, onnxruntime-web 1.31.1); NCHW matches.
   const ep = provider === 'webgpu' ? { name: 'webgpu', preferredLayout: 'NCHW' as const } : 'wasm';
-  return ort.InferenceSession.create(MODEL_URL, { executionProviders: [ep] });
+  return ort.InferenceSession.create(MODEL_URLS[precision], { executionProviders: [ep] });
 }
 
-/** Largest difference between GPU and CPU heatmaps for the same input (should be ~0). */
+/** Largest difference between GPU heatmaps and the full-precision CPU reference for the same input. */
 async function gpuVsCpuDifference(feeds: Record<string, ort.Tensor>, gpuHeat: Float32Array): Promise<number> {
-  const cpu = await createSession('wasm');
+  const cpu = await createSession('wasm', 'fp32');
   try {
     const out = await cpu.run(feeds);
     const cpuHeat = (await out.heatmaps!.getData()) as Float32Array;
@@ -57,9 +63,10 @@ export async function runBallSpeedTest(
   provider: Provider,
   runs = 20,
   realFrames?: Uint8ClampedArray[],
+  precision: Precision = 'fp32',
 ): Promise<BallSpeedResult> {
   const t0 = performance.now();
-  const session = await createSession(provider);
+  const session = await createSession(provider, precision);
   const loadMs = performance.now() - t0;
 
   try {
@@ -87,6 +94,7 @@ export async function runBallSpeedTest(
 
     const result: BallSpeedResult = {
       provider,
+      precision,
       loadMs,
       firstRunMs,
       avgMs,

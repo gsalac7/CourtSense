@@ -100,6 +100,12 @@ const TEMPLATE = /* html */ `
         <option value="wasm">CPU (fallback)</option>
       </select>
     </label>
+    <label>Model
+      <select id="ball-precision">
+        <option value="fp16">Half precision (FP16, 2.6 MB)</option>
+        <option value="fp32">Full precision (FP32, 5.2 MB)</option>
+      </select>
+    </label>
     <button id="ball-run">Run ball tracker</button>
   </div>
   <canvas id="ball-canvas" class="ball-canvas" width="512" height="288" hidden></canvas>
@@ -317,17 +323,18 @@ export function mountLab(root: HTMLElement): void {
       const { runBallSpeedTest, grabFrames } = await import('../ml/ball-speed-test');
       const provider = $<HTMLSelectElement>('ball-provider').value as 'webgpu' | 'wasm';
       const frames = state.file ? await grabFrames(state.file, video.currentTime || 0) : undefined;
-      const r = await runBallSpeedTest(provider, 20, frames);
+      const precision = $<HTMLSelectElement>('ball-precision').value as 'fp16' | 'fp32';
+      const r = await runBallSpeedTest(provider, 20, frames, precision);
       state.ball = r;
       setFacts($('ball-facts'), {
-        'Ran on': r.provider === 'webgpu' ? 'GPU (WebGPU)' : 'CPU (WebAssembly)',
+        'Ran on': `${r.provider === 'webgpu' ? 'GPU (WebGPU)' : 'CPU (WebAssembly)'} · ${r.precision.toUpperCase()} model`,
         'Model load': `${r.loadMs.toFixed(0)} ms`,
         'First run (warm-up)': `${r.firstRunMs.toFixed(0)} ms`,
         'Per run (avg / p95)': `${r.avgMs.toFixed(1)} ms / ${r.p95Ms.toFixed(1)} ms`,
         'Frames tracked per second': `${r.framesPerSecond.toFixed(0)} (gate: ≥ 25 on Mac, ≥ 5 on iPhone)`,
         ...(r.gpuVsCpuMaxDiff !== undefined
           ? {
-              'GPU agrees with CPU': r.gpuVsCpuMaxDiff < 0.01
+              'GPU agrees with CPU': r.gpuVsCpuMaxDiff < 0.02
                 ? `yes (max difference ${r.gpuVsCpuMaxDiff.toExponential(1)})`
                 : `NO — max difference ${r.gpuVsCpuMaxDiff.toFixed(3)}; GPU results are wrong on this browser`,
             }

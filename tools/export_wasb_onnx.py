@@ -3,7 +3,8 @@
 WASB: https://github.com/nttcom/WASB-SBDT (MIT). Weights: the "WASB / Tennis" link in MODEL_ZOO.md.
 
 Usage (from the CourtSense folder):
-    tools/.venv/bin/python -I tools/export_wasb_onnx.py          # export + check
+    tools/.venv/bin/python -I tools/export_wasb_onnx.py          # export FP32 + FP16, then check both
+Needs: torch onnx onnxruntime onnxscript onnxconverter-common pyyaml numpy
 Input  "frames":   float32 [1, 9, 288, 512] — 3 consecutive RGB frames, ImageNet-normalised, stacked on channels
 Output "heatmaps": float32 [1, 3, 288, 512] — ball probability per pixel for each of the 3 frames (sigmoid applied)
 """
@@ -24,6 +25,7 @@ ROOT = TOOLS.parent
 WASB_DIR = TOOLS / "wasb"
 WEIGHTS = TOOLS / "weights" / "wasb_tennis.pth.tar"
 OUT = ROOT / "public" / "models" / "wasb_tennis.onnx"
+OUT_FP16 = ROOT / "public" / "models" / "wasb_tennis_fp16.onnx"
 
 
 def load_hrnet_class():
@@ -101,20 +103,37 @@ def export(model: BrowserWasb) -> None:
     print(f"wrote {OUT.relative_to(ROOT)} ({OUT.stat().st_size / 1e6:.1f} MB)")
 
 
-def check(model: BrowserWasb) -> None:
+def export_fp16() -> None:
+    """Half-precision weights and maths for faster GPU inference; input/output stay float32."""
+    import onnx
+    from onnxconverter_common import float16
+
+    fp16 = float16.convert_float_to_float16(onnx.load(str(OUT)), keep_io_types=True)
+    onnx.save(fp16, str(OUT_FP16))
+    print(f"wrote {OUT_FP16.relative_to(ROOT)} ({OUT_FP16.stat().st_size / 1e6:.1f} MB)")
+
+
+def check_file(model: BrowserWasb, path: Path, tolerance: float) -> None:
     import onnxruntime as ort
 
     rng = np.random.default_rng(0)
     x = rng.standard_normal((1, 9, 288, 512)).astype(np.float32)
     with torch.no_grad():
         expected = model(torch.from_numpy(x)).numpy()
-    session = ort.InferenceSession(str(OUT), providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     got = session.run(["heatmaps"], {"frames": x})[0]
     diff = float(np.abs(expected - got).max())
-    print(f"ONNX vs PyTorch: output {got.shape}, max abs difference {diff:.2e}")
-    if diff > 1e-3:
-        sys.exit("FAIL: ONNX output does not match PyTorch")
-    print("PASS: ONNX matches PyTorch")
+    print(f"{path.name} vs PyTorch: output {got.shape}, max abs difference {diff:.2e} (allowed {tolerance:.0e})")
+    if diff > tolerance:
+        sys.exit(f"FAIL: {path.name} does not match PyTorch")
+    print(f"PASS: {path.name} matches PyTorch")
+
+
+def check(model: BrowserWasb) -> None:
+    check_file(model, OUT, 1e-3)
+    if OUT_FP16.exists():
+        # Heatmaps are probabilities in 0–1; half precision is expected to differ by up to ~1%.
+        check_file(model, OUT_FP16, 2e-2)
 
 
 def main() -> None:
@@ -124,6 +143,7 @@ def main() -> None:
     model = build_model()
     if not args.check:
         export(model)
+        export_fp16()
     check(model)
 
 
